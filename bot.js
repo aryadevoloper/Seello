@@ -1,6 +1,6 @@
 // GitHub Manager Telegram Bot
-// Node.js 18+
-// Configure secrets using environment variables. Never commit .env.
+// Node.js 18+ | Konfigurasi cukup di file ini.
+// JANGAN bagikan bot.js atau unggah ke repository publik karena berisi token rahasia.
 
 const TelegramBot = require("node-telegram-bot-api");
 const axios = require("axios");
@@ -8,18 +8,18 @@ const AdmZip = require("adm-zip");
 const path = require("path");
 const posix = require("path").posix;
 
-const {
-  TELEGRAM_BOT_TOKEN,
-  OWNER_TELEGRAM_ID,
-  OWNER_GITHUB_PAT,
-  OWNER_GITHUB_REPO,       // https://github.com/owner/repo OR owner/repo
-  GITHUB_BRANCH = "main",
-  GITHUB_BASE_PATH = "",   // optional folder prefix for uploads
-  MAX_UPLOAD_MB = "20",
-} = process.env;
+// ===== ISI KONFIGURASI INI =====
+const TELEGRAM_BOT_TOKEN = "9042409556:AAHldpYw_IVNY8vsgkw6ZfpegMBZOx2XzR4";
+const OWNER_TELEGRAM_ID = "7135517481";
+const OWNER_GITHUB_PAT = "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";
+const OWNER_GITHUB_REPO = "https://github.com/aryadevoloper/halo";
+const GITHUB_BRANCH = "main";
+const GITHUB_BASE_PATH = ""; // Opsional: folder tujuan awal di repository
+const MAX_UPLOAD_MB = "20";
+// ===============================
 
-if (!TELEGRAM_BOT_TOKEN || !OWNER_TELEGRAM_ID || !OWNER_GITHUB_PAT || !OWNER_GITHUB_REPO) {
-  console.error("Isi TELEGRAM_BOT_TOKEN, OWNER_TELEGRAM_ID, OWNER_GITHUB_PAT, dan OWNER_GITHUB_REPO.");
+if ([TELEGRAM_BOT_TOKEN, OWNER_TELEGRAM_ID, OWNER_GITHUB_PAT, OWNER_GITHUB_REPO].some(v => !v || v.startsWith("ISI_"))) {
+  console.error("Buka bot.js lalu isi TELEGRAM_BOT_TOKEN, OWNER_TELEGRAM_ID, OWNER_GITHUB_PAT, dan OWNER_GITHUB_REPO.");
   process.exit(1);
 }
 
