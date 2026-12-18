@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1020">
+  <title>Dart UI Reviewer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">D</div>
+        <div><strong>Dart UI</strong><span>REVIEWER</span></div>
+      </div>
+      <div class="side-label">WORKSPACE</div>
+      <a class="nav-item active" href="#review"><span>⌕</span> New Review</a>
+      <a class="nav-item" href="#results"><span>▤</span> Review Results</a>
+      <div class="sidebar-bottom">
+        <div class="mini-status"><i></i><span>Local analyzer ready</span></div>
+        <p>Version 1.0.0</p>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">FLUTTER DEVELOPMENT TOOL</div>
+          <h1>Dart UI Reviewer</h1>
+          <p class="subtitle">Review tampilan, struktur kode, dan potensi masalah Flutter.</p>
+        </div>
+        <div class="top-pill"><span></span> Analyzer online</div>
+      </header>
+
+      <section class="hero" id="review">
+        <div class="hero-copy">
+          <div class="hero-tag">CODE INTELLIGENCE</div>
+          <h2>Understand your UI.<br><em>Improve your code.</em></h2>
+          <p>Upload file Dart dan dapatkan laporan review statis dalam beberapa detik.</p>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
+          <div class="code-card"><span class="code-dot"></span><span class="code-dot"></span><span class="code-dot"></span>
+            <div class="code-lines"><i></i><i></i><i></i><i></i><i></i></div>
+            <b>{ }</b>
+          </div>
+        </div>
+      </section>
+
+      <section class="upload-panel panel">
+        <div class="section-heading">
+          <div><div class="eyebrow">STEP 01</div><h3>Upload Dart files</h3></div>
+          <span class="file-limit">MAX 30 FILES · 2 MB EACH</span>
+        </div>
+        <label class="dropzone" id="dropzone" for="fileInput">
+          <input id="fileInput" type="file" accept=".dart,text/plain" multiple>
+          <div class="upload-icon">↑</div>
+          <strong>Drop your .dart files here</strong>
+          <span>atau <b>browse files</b> dari perangkat kamu</span>
+          <small>Hanya file .dart · Maksimal 30 file</small>
+        </label>
+        <div class="selected-wrap" id="selectedWrap" hidden>
+          <div class="selected-head"><strong id="selectedCount">0 files selected</strong><button class="text-button" id="clearFiles" type="button">Clear all</button></div>
+          <div class="file-list" id="fileList"></div>
+        </div>
+        <div class="upload-actions">
+          <div class="privacy-note"><span>⌑</span> File diproses sementara di server dan tidak disimpan ke database.</div>
+          <button class="primary-btn" id="reviewBtn" disabled type="button">Analyze files <span>→</span></button>
+        </div>
+        <div class="progress-wrap" id="progressWrap" hidden><div class="progress-track"><div></div></div><span>Analyzing Dart source...</span></div>
+        <div class="error-box" id="errorBox" hidden></div>
+      </section>
+
+      <section class="results-section" id="results" hidden>
+        <div class="section-heading result-title">
+          <div><div class="eyebrow">STEP 02</div><h3>Review report</h3></div>
+          <button class="secondary-btn" id="exportBtn" type="button">↓ Export report</button>
+        </div>
+        <div class="overview-grid">
+          <div class="score-card panel">
+            <span class="muted-label">AVERAGE SCORE</span>
+            <div class="score-number" id="averageScore">--<small>/100</small></div>
+            <div class="score-track"><div id="scoreBar"></div></div>
+            <p id="scoreSummary">Review summary</p>
+          </div>
+          <div class="stat-card panel"><span class="stat-icon red">!</span><span class="muted-label">ERRORS</span><strong id="errorTotal">0</strong><small>Needs attention</small></div>
+          <div class="stat-card panel"><span class="stat-icon yellow">△</span><span class="muted-label">WARNINGS</span><strong id="warningTotal">0</strong><small>Review suggested</small></div>
+          <div class="stat-card panel"><span class="stat-icon blue">i</span><span class="muted-label">INFO</span><strong id="infoTotal">0</strong><small>Code improvements</small></div>
+        </div>
+        <div class="report-layout">
+          <div class="panel file-results">
+            <div class="panel-heading"><h3>Analyzed files</h3><span id="fileTotal">0 files</span></div>
+            <div id="resultFiles"></div>
+          </div>
+          <div class="panel issue-panel">
+            <div class="panel-heading"><h3>Findings</h3><span id="issueTotal">0 issues</span></div>
+            <div class="filter-row">
+              <button class="filter active" data-filter="all">All</button>
+              <button class="filter" data-filter="error">Errors</button>
+              <button class="filter" data-filter="warning">Warnings</button>
+              <button class="filter" data-filter="info">Info</button>
+            </div>
+            <div id="issueList" class="issue-list"></div>
+          </div>
+        </div>
+        <div class="panel limitations">
+          <h3>Analysis limitations</h3>
+          <ul id="limitationsList"></ul>
+        </div>
+      </section>
+      <footer> DART UI REVIEWER <span>·</span> Static analysis for Flutter source</footer>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
