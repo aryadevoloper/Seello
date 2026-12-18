@@ -1,162 +1,243 @@
-'use strict';
-// Eternal Clash API - tanpa dependency, cukup Node 18+.
-const http = require('http');
-const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
+const express = require("express");
+const multer = require("multer");
+const path = require("path");
 
-const PORT = process.env.PORT || 8080;
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const DB_FILE = path.join(DATA_DIR, 'db.json');
-fs.mkdirSync(DATA_DIR, { recursive: true });
+const app = express();
+const PORT = process.env.PORT || 3000;
+const MAX_FILES = 30;
+const MAX_FILE_SIZE = 2 * 1024 * 1024;
 
-let db = { secret: null, players: {}, users: {} };
-try { db = Object.assign(db, JSON.parse(fs.readFileSync(DB_FILE, 'utf8'))); } catch (_) {}
-const SECRET = process.env.JWT_SECRET || db.secret || (db.secret = crypto.randomBytes(32).toString('hex'));
+app.use(express.static(path.join(__dirname, "public")));
+app.use(express.json({ limit: "1mb" }));
 
-function save() {
-  const tmp = DB_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db));
-  fs.renameSync(tmp, DB_FILE);
-}
-save();
-
-// ---- token (HS256 JWT) ----
-const b64 = (s) => Buffer.from(s).toString('base64url');
-const hmac = (s) => crypto.createHmac('sha256', SECRET).update(s).digest();
-function sign(payload) {
-  const h = b64(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const p = b64(JSON.stringify(payload));
-  return `${h}.${p}.${hmac(h + '.' + p).toString('base64url')}`;
-}
-function verify(token) {
-  const parts = String(token || '').split('.');
-  if (parts.length !== 3) return null;
-  const exp = hmac(parts[0] + '.' + parts[1]);
-  const got = Buffer.from(parts[2], 'base64url');
-  if (got.length !== exp.length || !crypto.timingSafeEqual(got, exp)) return null;
-  try {
-    const p = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
-    return p.exp > Date.now() / 1000 ? p : null;
-  } catch (_) { return null; }
-}
-const issue = (id) => sign({ sub: id, exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30 });
-
-// ---- password ----
-function hashPw(pw) {
-  const salt = crypto.randomBytes(16);
-  return salt.toString('hex') + ':' + crypto.scryptSync(pw, salt, 64).toString('hex');
-}
-function checkPw(pw, stored) {
-  const [s, h] = String(stored).split(':');
-  if (!s || !h) return false;
-  const a = crypto.scryptSync(pw, Buffer.from(s, 'hex'), 64);
-  const b = Buffer.from(h, 'hex');
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-// ---- helpers ----
-class HttpError extends Error {
-  constructor(status, message, code) { super(message); this.status = status; this.code = code; }
-}
-const pub = (p) => ({ id: p.id, name: p.name, gender: p.gender, country: p.country, username: p.username || null, createdAt: p.createdAt });
-const hits = new Map();
-function limit(ip, max = 30) {
-  const now = Date.now();
-  const r = hits.get(ip);
-  if (!r || now - r.t > 60000) { hits.set(ip, { n: 1, t: now }); return; }
-  if (++r.n > max) throw new HttpError(429, 'Terlalu banyak percobaan. Coba lagi sebentar.', 'rate_limited');
-}
-setInterval(() => { const now = Date.now(); for (const [k, v] of hits) if (now - v.t > 60000) hits.delete(k); }, 60000).unref();
-
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let size = 0; const chunks = [];
-    req.on('data', (c) => {
-      size += c.length;
-      if (size > 10 * 1024) { reject(new HttpError(413, 'Data terlalu besar.', 'too_large')); req.destroy(); return; }
-      chunks.push(c);
-    });
-    req.on('end', () => {
-      if (!chunks.length) return resolve({});
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString())); }
-      catch (_) { reject(new HttpError(400, 'Format data salah.', 'bad_json')); }
-    });
-    req.on('error', reject);
-  });
-}
-function authed(req) {
-  const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
-  const p = m && verify(m[1]);
-  const player = p && db.players[p.sub];
-  if (!player) throw new HttpError(401, 'Sesi berakhir. Silakan masuk lagi.', 'unauthorized');
-  return player;
-}
-function validName(n) {
-  n = String(n || '').trim().replace(/\s+/g, ' ');
-  if (!/^[\p{L}\p{N}_ ]{3,16}$/u.test(n)) throw new HttpError(400, 'Nama 3-16 karakter (huruf, angka, spasi, _).', 'bad_name');
-  return n;
-}
-function validCreds(b) {
-  const username = String(b.username || '').trim().toLowerCase();
-  const password = String(b.password || '');
-  if (!/^[a-z0-9_]{4,20}$/.test(username)) throw new HttpError(400, 'Username 4-20 karakter (huruf kecil, angka, _).', 'bad_username');
-  if (password.length < 6 || password.length > 64) throw new HttpError(400, 'Password 6-64 karakter.', 'bad_password');
-  return { username, password };
-}
-
-// ---- routes ----
-const routes = {
-  'GET /health': async () => ({ ok: true }),
-
-  'POST /api/auth/guest': async (req, body) => {
-    const name = validName(body.name);
-    if (!['male', 'female'].includes(body.gender)) throw new HttpError(400, 'Pilih gender.', 'bad_gender');
-    const country = String(body.country || '').toUpperCase();
-    if (!/^[A-Z]{2}$/.test(country)) throw new HttpError(400, 'Pilih bendera negara.', 'bad_country');
-    const id = 'p_' + crypto.randomBytes(8).toString('hex');
-    const player = { id, name, gender: body.gender, country, username: null, pw: null, createdAt: Date.now() };
-    db.players[id] = player; save();
-    return { token: issue(id), player: pub(player) };
-  },
-
-  // Amankan akun tamu dengan username + password
-  'POST /api/auth/register': async (req, body) => {
-    const player = authed(req);
-    if (player.username) throw new HttpError(409, 'Akun ini sudah punya username.', 'already_bound');
-    const { username, password } = validCreds(body);
-    if (db.users[username]) throw new HttpError(409, 'Username sudah dipakai.', 'username_taken');
-    player.username = username; player.pw = hashPw(password);
-    db.users[username] = player.id; save();
-    return { player: pub(player) };
-  },
-
-  'POST /api/auth/login': async (req, body) => {
-    const { username, password } = validCreds({ username: body.username, password: body.password || 'x'.repeat(6) });
-    const player = db.players[db.users[username]];
-    if (!player || !checkPw(String(body.password || ''), player.pw)) throw new HttpError(401, 'Username atau password salah.', 'bad_login');
-    return { token: issue(player.id), player: pub(player) };
-  },
-
-  'GET /api/me': async (req) => ({ player: pub(authed(req)) }),
-};
-
-const server = http.createServer(async (req, res) => {
-  const send = (status, obj) => {
-    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify(obj));
-  };
-  try {
-    const url = new URL(req.url, 'http://x');
-    const handler = routes[`${req.method} ${url.pathname}`];
-    if (!handler) throw new HttpError(404, 'Tidak ditemukan.', 'not_found');
-    if (url.pathname.startsWith('/api/auth/')) limit(req.headers['x-forwarded-for'] || req.socket.remoteAddress);
-    const body = req.method === 'POST' ? await readBody(req) : {};
-    send(200, await handler(req, body));
-  } catch (e) {
-    if (e instanceof HttpError) return send(e.status, { error: e.message, code: e.code });
-    console.error(e);
-    send(500, { error: 'Kesalahan server.', code: 'server_error' });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_FILE_SIZE, files: MAX_FILES },
+  fileFilter: (_req, file, cb) => {
+    if (path.extname(file.originalname).toLowerCase() !== ".dart") {
+      return cb(new Error("Hanya file .dart yang diperbolehkan."));
+    }
+    cb(null, true);
   }
 });
-server.listen(PORT, () => console.log(`Eternal Clash API di port ${PORT}`));
+
+function lineOf(source, index) {
+  return source.slice(0, index).split("\n").length;
+}
+
+function addIssue(list, source, index, severity, category, title, detail, suggestion) {
+  list.push({
+    line: lineOf(source, index),
+    severity,
+    category,
+    title,
+    detail,
+    suggestion
+  });
+}
+
+function analyzeDart(file) {
+  const source = file.buffer.toString("utf8").replace(/\r\n/g, "\n");
+  const issues = [];
+  const lines = source.split("\n");
+  const lower = source.toLowerCase();
+
+  // Basic structural checks
+  if (!/\b(import|class|void|Widget|Future|final|const|var)\b/.test(source)) {
+    addIssue(issues, source, 0, "warning", "Structure",
+      "Struktur Dart tidak terdeteksi",
+      "File tidak menunjukkan pola kode Dart yang umum.",
+      "Pastikan file yang diunggah benar-benar source Dart.");
+  }
+
+  // Prefer const where a widget constructor can be constant
+  const widgetConstructors = ["Text", "SizedBox", "Padding", "Center", "Icon", "Divider", "Spacer"];
+  for (const widget of widgetConstructors) {
+    const re = new RegExp(`(?<![\\w.])${widget}\\s*\\(`, "g");
+    let match;
+    while ((match = re.exec(source)) !== null) {
+      const before = source.slice(Math.max(0, match.index - 18), match.index);
+      if (!/\bconst\s*$/.test(before)) {
+        addIssue(issues, source, match.index, "info", "Code Quality",
+          `Periksa penggunaan const pada ${widget}`,
+          `Widget ${widget} mungkin bisa dibuat const jika seluruh argumennya konstan.`,
+          `Pertimbangkan menambahkan const sebelum ${widget} bila memenuhi syarat.`);
+      }
+      if (issues.length > 120) break;
+    }
+  }
+
+  // setState usage
+  let match;
+  const setStateRe = /\bsetState\s*\(/g;
+  while ((match = setStateRe.exec(source)) !== null) {
+    addIssue(issues, source, match.index, "info", "State Management",
+      "Penggunaan setState ditemukan",
+      "setState cocok untuk state lokal sederhana, tetapi pemakaian berlebihan dapat membuat widget sering rebuild.",
+      "Pastikan perubahan state hanya memicu rebuild pada bagian UI yang diperlukan.");
+  }
+
+  // Potential layout overflow patterns
+  const rowCount = (source.match(/\bRow\s*\(/g) || []).length;
+  const textCount = (source.match(/\bText\s*\(/g) || []).length;
+  if (rowCount > 0 && textCount >= 3 && !/\b(Expanded|Flexible|Wrap)\s*\(/.test(source)) {
+    addIssue(issues, source, 0, "warning", "Responsive UI",
+      "Periksa potensi overflow pada Row",
+      "File memiliki Row dan beberapa Text, tetapi tidak ditemukan Expanded, Flexible, atau Wrap.",
+      "Periksa lebar layar kecil. Gunakan Expanded, Flexible, Wrap, atau batasan ukuran jika diperlukan.");
+  }
+
+  if (/\bContainer\s*\([\s\S]{0,220}\b(width|height)\s*:\s*\d{3,}/.test(source)) {
+    const idx = source.search(/\bContainer\s*\([\s\S]{0,220}\b(width|height)\s*:\s*\d{3,}/);
+    addIssue(issues, source, idx, "warning", "Responsive UI",
+      "Ukuran widget mungkin terlalu kaku",
+      "Ditemukan ukuran Container numerik yang relatif besar.",
+      "Pertimbangkan constraints, MediaQuery, LayoutBuilder, atau ukuran relatif sesuai kebutuhan.");
+  }
+
+  // Hardcoded colors
+  const colorRe = /Color\s*\(\s*0x[0-9a-fA-F]{8}\s*\)/g;
+  while ((match = colorRe.exec(source)) !== null) {
+    addIssue(issues, source, match.index, "info", "Design System",
+      "Warna hardcoded ditemukan",
+      "Warna langsung ditulis di widget sehingga konsistensi tema lebih sulit dijaga.",
+      "Pertimbangkan ThemeData, ColorScheme, atau konstanta warna terpusat.");
+  }
+
+  // Large build methods
+  const buildIndex = source.search(/\bWidget\s+build\s*\(/);
+  if (buildIndex >= 0) {
+    const after = source.slice(buildIndex);
+    const widgetCount = (after.match(/\b(Scaffold|Container|Column|Row|Stack|ListView|GridView|Card|Text|Icon|Padding)\s*\(/g) || []).length;
+    if (widgetCount > 35) {
+      addIssue(issues, source, buildIndex, "warning", "Maintainability",
+        "Build method terlihat kompleks",
+        `Ditemukan sekitar ${widgetCount} pemanggilan widget setelah build().`,
+        "Pecah bagian UI menjadi widget kecil yang memiliki tanggung jawab jelas.");
+    }
+  }
+
+  // TODO / FIXME
+  const todoRe = /\b(TODO|FIXME)\b/g;
+  while ((match = todoRe.exec(source)) !== null) {
+    addIssue(issues, source, match.index, "info", "Maintenance",
+      `${match[0]} ditemukan`,
+      "Ada catatan pekerjaan yang mungkin belum selesai.",
+      "Tinjau apakah catatan ini masih relevan sebelum rilis.");
+  }
+
+  // Debug prints
+  const printRe = /\bprint\s*\(/g;
+  while ((match = printRe.exec(source)) !== null) {
+    addIssue(issues, source, match.index, "info", "Code Quality",
+      "Pemanggilan print() ditemukan",
+      "Log debug mungkin masih tertinggal di source.",
+      "Hapus atau ganti dengan logging yang sesuai sebelum build produksi.");
+  }
+
+  // Empty catch
+  const emptyCatch = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/g;
+  while ((match = emptyCatch.exec(source)) !== null) {
+    addIssue(issues, source, match.index, "error", "Potential Bug",
+      "Blok catch kosong",
+      "Exception ditangkap tetapi tidak ditangani atau dicatat.",
+      "Tangani error dengan pesan, logging, atau fallback yang sesuai.");
+  }
+
+  // Very long lines
+  lines.forEach((line, i) => {
+    if (line.length > 180) {
+      issues.push({
+        line: i + 1, severity: "info", category: "Maintainability",
+        title: "Baris kode terlalu panjang",
+        detail: `Baris ini memiliki ${line.length} karakter.`,
+        suggestion: "Rapikan formatting agar lebih mudah dibaca."
+      });
+    }
+  });
+
+  // Remove duplicates and cap output
+  const seen = new Set();
+  const unique = issues.filter(x => {
+    const key = `${x.line}|${x.title}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 120);
+
+  const errors = unique.filter(x => x.severity === "error").length;
+  const warnings = unique.filter(x => x.severity === "warning").length;
+  const infos = unique.filter(x => x.severity === "info").length;
+
+  const base = 100 - errors * 12 - warnings * 5 - infos * 1;
+  const score = Math.max(0, Math.min(100, base));
+
+  const widgetNames = ["Scaffold", "AppBar", "SafeArea", "Column", "Row", "Stack",
+    "ListView", "GridView", "Card", "Container", "Text", "Image", "Icon",
+    "ElevatedButton", "TextButton", "OutlinedButton", "BottomNavigationBar"];
+  const detectedWidgets = widgetNames.filter(name =>
+    new RegExp(`\\b${name}\\s*\\(`).test(source)
+  );
+
+  const designSignals = {
+    usesScaffold: /\bScaffold\s*\(/.test(source),
+    usesSafeArea: /\bSafeArea\s*\(/.test(source),
+    usesTheme: /\bTheme\.of\s*\(|\bThemeData\s*\(/.test(source),
+    usesScrollView: /\b(SingleChildScrollView|ListView|GridView)\s*\(/.test(source),
+    usesResponsiveTools: /\b(MediaQuery|LayoutBuilder|Expanded|Flexible|Wrap)\s*\(/.test(source),
+    usesCustomColors: /Color\s*\(\s*0x[0-9a-fA-F]{8}\s*\)/.test(source)
+  };
+
+  return {
+    fileName: file.originalname,
+    size: file.size,
+    lines: lines.length,
+    score,
+    counts: { errors, warnings, infos },
+    issues: unique,
+    detectedWidgets,
+    designSignals,
+    summary: score >= 90 ? "Sangat baik berdasarkan pemeriksaan statis." :
+      score >= 75 ? "Cukup baik, masih ada beberapa hal yang perlu ditinjau." :
+      score >= 55 ? "Perlu perbaikan pada beberapa bagian." :
+      "Perlu pemeriksaan dan perbaikan lebih lanjut.",
+    limitations: [
+      "Skor merupakan heuristik statis, bukan penilaian estetika otomatis.",
+      "Analisis ini tidak menjalankan Flutter build atau Dart analyzer.",
+      "Potensi overflow dan bug harus diverifikasi dengan menjalankan aplikasi.",
+      "File Dart saja tidak selalu cukup untuk memahami aset, tema, dan konfigurasi project."
+    ]
+  };
+}
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true, name: "Dart UI Reviewer", version: "1.0.0" });
+});
+
+app.post("/api/review", upload.array("files", MAX_FILES), (req, res) => {
+  if (!req.files || req.files.length === 0) {
+    return res.status(400).json({ error: "Pilih minimal satu file .dart." });
+  }
+  const results = req.files.map(analyzeDart);
+  const average = Math.round(results.reduce((sum, x) => sum + x.score, 0) / results.length);
+  res.json({
+    ok: true,
+    reviewedAt: new Date().toISOString(),
+    totalFiles: results.length,
+    averageScore: average,
+    results
+  });
+});
+
+app.use((err, _req, res, _next) => {
+  const message = err.code === "LIMIT_FILE_SIZE"
+    ? "Ukuran file melebihi batas 2 MB."
+    : err.code === "LIMIT_FILE_COUNT"
+      ? `Maksimal ${MAX_FILES} file sekali review.`
+      : err.message || "Terjadi kesalahan server.";
+  res.status(400).json({ error: message });
+});
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Dart UI Reviewer berjalan di port ${PORT}`);
+});
