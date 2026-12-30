@@ -1,0 +1,32 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Buka zip kalau ada
+        run: if [ -f seello.zip ]; then unzip -o seello.zip; fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Siapkan folder Android
+        run: |
+          flutter create --platforms=android --org com.seelloai --project-name adfayafathinaryastudio /tmp/app
+          cp -r /tmp/app/android .
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' $M
+          sed -i 's|android:label="[^"]*"|android:label="Seello"|' $M
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            cp icon/$d.png android/app/src/main/res/mipmap-$d/ic_launcher.png
+          done
+      - run: flutter pub get
+      - run: flutter build apk --release --target-platform android-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seello-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
